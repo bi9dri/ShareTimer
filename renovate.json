@@ -43,6 +43,11 @@
       "matchPackageNames": ["vite-plus", "@voidzero-dev/vite-plus-core"],
       "groupName": "vite+",
       "separateMajorMinor": false
+    },
+    {
+      "description": "Keep vitest and @vitest/coverage-v8 pinned to the version bundled by vite-plus",
+      "matchPackageNames": ["vitest", "@vitest/coverage-v8"],
+      "enabled": false
     }
   ]
 }
