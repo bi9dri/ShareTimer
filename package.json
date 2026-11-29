@@ -25,7 +25,7 @@
     "@mizchi/mutator": "0.5.3",
     "@playwright/test": "1.65.1",
     "@types/node": "26.6.6",
-    "@vitest/coverage-v8": "5.1.1",
+    "@vitest/coverage-v8": "5.1.0",
     "typescript": "7.0.2",
     "vite-plus": "1.6.0",
     "wrangler": "4.166.0"
