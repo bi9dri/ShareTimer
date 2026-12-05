@@ -27,7 +27,7 @@ export class SessionDurableObject extends DurableObject<Env> {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     void ctx.blockConcurrencyWhile(async () => {
-      const session = await this.load();
+      const session = await this.loadActive(Date.now());
       if (session !== null && (await ctx.storage.getAlarm()) === null) {
         await ctx.storage.setAlarm(nextAlarmAt(session));
       }
@@ -42,17 +42,21 @@ export class SessionDurableObject extends DurableObject<Env> {
   }
 
   async snapshot(): Promise<SnapshotResult> {
-    const session = await this.load();
+    const now = Date.now();
+    const session = await this.loadActive(now);
     if (session === null) return { found: false };
-    return { found: true, state: toPublicState(session, Date.now()) };
+    return { found: true, state: toPublicState(expireIfDue(session, now), now) };
   }
 
   async applyAdminOp(token: string, op: OpRequest): Promise<AdminOpResult> {
-    const session = await this.load();
-    if (session === null) return { status: 404 };
-    if (!(await verifyToken(token, session.adminTokenHash))) return { status: 401 };
+    const initial = await this.loadActive(Date.now());
+    if (initial === null) return { status: 404 };
+    if (!(await verifyToken(token, initial.adminTokenHash))) return { status: 401 };
 
     const now = Date.now();
+    const session = await this.loadActive(now);
+    if (session === null) return { status: 404 };
+
     const outcome = applyOp(session, op, now);
     if (!outcome.ok) return { status: 409, message: outcome.message };
 
@@ -69,7 +73,8 @@ export class SessionDurableObject extends DurableObject<Env> {
       return new Response("expected a websocket upgrade", { status: 426 });
     }
 
-    const session = await this.load();
+    const now = Date.now();
+    const session = await this.loadActive(now);
     if (session === null) return new Response("session not found", { status: 404 });
 
     const pair = new WebSocketPair();
@@ -77,7 +82,7 @@ export class SessionDurableObject extends DurableObject<Env> {
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
     server.send(encodeMessage({ type: "hello", data: { retryMs: RETRY_MS } }));
-    server.send(encodeMessage({ type: "state", data: toPublicState(session, Date.now()) }));
+    server.send(encodeMessage({ type: "state", data: toPublicState(expireIfDue(session, now), now) }));
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -96,15 +101,9 @@ export class SessionDurableObject extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    const session = await this.load();
-    if (session === null) return;
-
     const now = Date.now();
-    if (isDeletedByTtl(session, now)) {
-      await this.ctx.storage.deleteAll();
-      this.announceClosed();
-      return;
-    }
+    const session = await this.loadActive(now);
+    if (session === null) return;
 
     const current = expireIfDue(session, now);
     if (current !== session) {
@@ -112,6 +111,21 @@ export class SessionDurableObject extends DurableObject<Env> {
       this.broadcast({ type: "state", data: toPublicState(current, now) });
     }
     await this.ctx.storage.setAlarm(nextAlarmAt(current));
+  }
+
+  private async loadActive(now: number): Promise<Session | null> {
+    const session = await this.load();
+    if (session === null) return null;
+    if (isDeletedByTtl(session, now)) {
+      await this.deleteSession();
+      return null;
+    }
+    return session;
+  }
+
+  private async deleteSession(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+    this.announceClosed();
   }
 
   private async load(): Promise<Session | null> {

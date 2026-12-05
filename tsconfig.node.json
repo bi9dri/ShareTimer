@@ -7,9 +7,11 @@
   "include": [
     "vite.config.ts",
     "vitest.unit.config.ts",
+    "vitest.mbt.config.ts",
     "playwright.config.ts",
     "playwright.vrt.config.ts",
     "tests/e2e/**/*.ts",
+    "tests/mbt/**/*.ts",
     "tests/vrt/**/*.ts"
   ]
 }

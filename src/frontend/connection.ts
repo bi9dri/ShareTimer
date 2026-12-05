@@ -1,51 +1,65 @@
 import type { PublicState } from "../worker/domain/types";
+import {
+  type ConnectionEffect,
+  type ConnectionEvent,
+  type ConnectionStatus,
+  createConnectionState,
+  type IncomingServerMessage,
+  PING_INTERVAL_MS,
+  POLL_INTERVAL_MS,
+  transitionConnection,
+} from "./connection-machine";
 
-export const PING_INTERVAL_MS = 25_000;
-
-export const PONG_TIMEOUT_MS = 45_000;
-
-export const MAX_BACKOFF_MS = 30_000;
-
-export const DEFAULT_RETRY_MS = 1_000;
-
-export const POLL_INTERVAL_MS = 5_000;
-
-export const MAX_WS_FAILURES = 3;
-
-export type ConnectionStatus = "connecting" | "online" | "polling" | "closed";
-
-export function backoffDelay(
-  attempt: number,
-  baseMs: number,
-  random: () => number = Math.random,
-): number {
-  const capped = Math.min(baseMs * 2 ** attempt, MAX_BACKOFF_MS);
-  return capped / 2 + random() * (capped / 2);
-}
-
-export function isPongOverdue(
-  lastPongAt: number,
-  now: number,
-  timeoutMs: number = PONG_TIMEOUT_MS,
-): boolean {
-  return now - lastPongAt > timeoutMs;
-}
+export {
+  backoffDelay,
+  type ConnectionEffect,
+  type ConnectionEvent,
+  type ConnectionMachineState,
+  type ConnectionStatus,
+  type ConnectionTimers,
+  type ConnectionTransition,
+  createConnectionState,
+  DEFAULT_RETRY_MS,
+  type IncomingServerMessage,
+  isPongOverdue,
+  MAX_BACKOFF_MS,
+  MAX_WS_FAILURES,
+  PING_INTERVAL_MS,
+  POLL_INTERVAL_MS,
+  POLL_WS_RETRY_TICKS,
+  type PollOutcome,
+  PONG_TIMEOUT_MS,
+  type SocketState,
+  transitionConnection,
+} from "./connection-machine";
 
 export interface ConnectionEvents {
   onState(state: PublicState): void;
   onStatus(status: ConnectionStatus): void;
 }
 
-type ServerMessage = { type: string; data: unknown };
-
-function parseMessage(raw: unknown): ServerMessage | null {
+function parseServerMessage(raw: unknown): IncomingServerMessage | null {
+  if (raw === "pong") return { type: "pong" };
   if (typeof raw !== "string") return null;
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (typeof parsed !== "object" || parsed === null) return null;
     const message = parsed as { type?: unknown; data?: unknown };
     if (typeof message.type !== "string") return null;
-    return { type: message.type, data: message.data };
+    switch (message.type) {
+      case "hello": {
+        const retryMs = (message.data as { retryMs?: unknown } | null)?.retryMs;
+        return typeof retryMs === "number" ? { type: "hello", retryMs } : { type: "hello" };
+      }
+      case "state":
+        return { type: "state", state: message.data as PublicState };
+      case "closed":
+        return { type: "closed" };
+      case "time":
+        return { type: "time" };
+      default:
+        return null;
+    }
   } catch {
     return null;
   }
@@ -54,16 +68,11 @@ function parseMessage(raw: unknown): ServerMessage | null {
 export function connectSession(sessionId: string, events: ConnectionEvents): () => void {
   const socketUrl = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/sessions/${sessionId}/ws`;
 
-  let socket: WebSocket | null = null;
-  let stopped = false;
-  let attempt = 0;
-  let failures = 0;
-  let retryMs = DEFAULT_RETRY_MS;
-  let lastPongAt = Date.now();
+  let state = createConnectionState(Date.now());
+  const sockets = new Map<number, WebSocket>();
   let reconnectTimer: number | null = null;
   let pingTimer: number | null = null;
   let pollTimer: number | null = null;
-  let pollTicks = 0;
 
   function clearReconnect(): void {
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
@@ -78,159 +87,140 @@ export function connectSession(sessionId: string, events: ConnectionEvents): () 
   function stopPolling(): void {
     if (pollTimer !== null) window.clearInterval(pollTimer);
     pollTimer = null;
-    pollTicks = 0;
   }
 
-  function startPinging(): void {
-    stopPinging();
-    pingTimer = window.setInterval(() => {
-      if (socket === null || socket.readyState !== WebSocket.OPEN) return;
-      if (isPongOverdue(lastPongAt, Date.now())) {
-        socket.close(4000, "pong timeout");
-        return;
-      }
-      socket.send("ping");
-    }, PING_INTERVAL_MS);
-  }
-
-  function scheduleReconnect(): void {
-    if (stopped) return;
-    clearReconnect();
-    if (failures >= MAX_WS_FAILURES) {
-      startPolling();
-      return;
+  function dispatch(event: ConnectionEvent): void {
+    const next = transitionConnection(state, event);
+    state = next.state;
+    for (const effect of next.effects) {
+      runEffect(effect);
     }
-    events.onStatus("connecting");
-    const delay = backoffDelay(attempt, retryMs);
-    attempt += 1;
-    reconnectTimer = window.setTimeout(open, delay);
   }
 
-  function open(): void {
-    if (stopped) return;
-    clearReconnect();
-    events.onStatus("connecting");
-
-    let next: WebSocket;
+  function openSocket(socketId: number): void {
+    let ws: WebSocket;
     try {
-      next = new WebSocket(socketUrl);
+      ws = new WebSocket(socketUrl);
     } catch {
-      failures += 1;
-      scheduleReconnect();
+      dispatch({ type: "wsClose", socketId });
       return;
     }
-    socket = next;
+    sockets.set(socketId, ws);
 
-    next.addEventListener("open", () => {
-      attempt = 0;
-      failures = 0;
-      lastPongAt = Date.now();
-      stopPolling();
-      events.onStatus("online");
-      startPinging();
+    ws.addEventListener("open", () => {
+      dispatch({ type: "wsOpen", socketId, now: Date.now() });
     });
 
-    next.addEventListener("message", (event) => {
-      if (event.data === "pong") {
-        lastPongAt = Date.now();
-        return;
-      }
-      const message = parseMessage(event.data);
+    ws.addEventListener("message", (event) => {
+      const message = parseServerMessage(event.data);
       if (message === null) return;
-
-      switch (message.type) {
-        case "hello":
-          retryMs = (message.data as { retryMs?: number }).retryMs ?? retryMs;
-          break;
-        case "state":
-          events.onState(message.data as PublicState);
-          break;
-        case "closed":
-          shutdown();
-          events.onStatus("closed");
-          break;
-        case "time":
-          break;
-        default:
-          break;
-      }
+      dispatch({ type: "wsMessage", socketId, message, now: Date.now() });
     });
 
-    next.addEventListener("close", () => {
-      if (stopped) return;
-      socket = null;
-      stopPinging();
-      failures += 1;
-      scheduleReconnect();
+    ws.addEventListener("close", () => {
+      sockets.delete(socketId);
+      dispatch({ type: "wsClose", socketId });
     });
 
-    next.addEventListener("error", () => {});
+    ws.addEventListener("error", () => {});
   }
 
-  async function poll(): Promise<void> {
+  async function fetchPoll(reqId: number): Promise<void> {
     try {
       const response = await fetch(`/api/sessions/${sessionId}`);
       if (response.status === 404) {
-        shutdown();
-        events.onStatus("closed");
+        dispatch({ type: "pollResponse", reqId, outcome: { type: "notFound" } });
         return;
       }
-      if (!response.ok) return;
+      if (!response.ok) {
+        dispatch({ type: "pollResponse", reqId, outcome: { type: "error" } });
+        return;
+      }
       const body = (await response.json()) as { state: PublicState };
-      events.onState(body.state);
-    } catch {}
-  }
-
-  function startPolling(): void {
-    clearReconnect();
-    stopPinging();
-    if (pollTimer !== null) return;
-    events.onStatus("polling");
-    pollTicks = 0;
-    pollTimer = window.setInterval(() => {
-      pollTicks += 1;
-      if (pollTicks % 6 === 0 && socket === null) {
-        failures = 0;
-        open();
-        return;
-      }
-      void poll();
-    }, POLL_INTERVAL_MS);
-    void poll();
-  }
-
-  function shutdown(): void {
-    stopped = true;
-    clearReconnect();
-    stopPinging();
-    stopPolling();
-    const current = socket;
-    socket = null;
-    if (current !== null) {
-      try {
-        current.close();
-      } catch {}
+      dispatch({ type: "pollResponse", reqId, outcome: { type: "state", state: body.state } });
+    } catch {
+      dispatch({ type: "pollResponse", reqId, outcome: { type: "error" } });
     }
   }
 
-  function wake(): void {
-    if (stopped) return;
-    if (socket !== null && socket.readyState === WebSocket.OPEN) return;
-    attempt = 0;
-    failures = 0;
-    stopPolling();
-    open();
+  function runEffect(effect: ConnectionEffect): void {
+    switch (effect.type) {
+      case "status":
+        events.onStatus(effect.status);
+        break;
+      case "state":
+        events.onState(effect.state);
+        break;
+      case "openSocket":
+        openSocket(effect.socketId);
+        break;
+      case "closeSocket": {
+        const ws = sockets.get(effect.socketId);
+        sockets.delete(effect.socketId);
+        if (ws !== undefined) {
+          try {
+            if (effect.code !== undefined) ws.close(effect.code, effect.reason);
+            else ws.close();
+          } catch {}
+        }
+        break;
+      }
+      case "sendPing": {
+        const ws = sockets.get(effect.socketId);
+        if (ws !== undefined && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send("ping");
+          } catch {}
+        }
+        break;
+      }
+      case "scheduleReconnect":
+        clearReconnect();
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          dispatch({ type: "reconnectFire" });
+        }, effect.delayMs);
+        break;
+      case "clearReconnect":
+        clearReconnect();
+        break;
+      case "startPing":
+        stopPinging();
+        pingTimer = window.setInterval(() => {
+          dispatch({ type: "pingTick", now: Date.now() });
+        }, PING_INTERVAL_MS);
+        break;
+      case "stopPing":
+        stopPinging();
+        break;
+      case "startPoll":
+        stopPolling();
+        pollTimer = window.setInterval(() => {
+          dispatch({ type: "pollTick" });
+        }, POLL_INTERVAL_MS);
+        break;
+      case "stopPoll":
+        stopPolling();
+        break;
+      case "fetchPoll":
+        void fetchPoll(effect.reqId);
+        break;
+    }
   }
 
-  window.addEventListener("online", wake);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") wake();
-  });
+  const onOnline = (): void => dispatch({ type: "wake" });
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState === "visible") dispatch({ type: "wake" });
+  };
 
-  open();
+  window.addEventListener("online", onOnline);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  dispatch({ type: "open" });
 
   return () => {
-    window.removeEventListener("online", wake);
-    shutdown();
+    window.removeEventListener("online", onOnline);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    dispatch({ type: "shutdown" });
   };
 }

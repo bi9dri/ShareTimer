@@ -73,10 +73,41 @@ it("pause freezes the remaining time", () => {
   expect(paused.remainingMs).toBe(40_000);
 });
 
-it("pause clamps a negative remaining time to zero", () => {
+it("rejects pause once the timer has reached endsAt", () => {
   const running = run(newSession(), { type: "set", durationMs: 1_000 }, T0);
-  const paused = run(running, { type: "pause" }, T0 + 5_000);
-  expect(paused.remainingMs).toBe(0);
+  expect(applyOp(running, { type: "pause" }, T0 + 1_000)).toEqual({
+    ok: false,
+    status: 409,
+    message: "pause requires a running timer",
+  });
+  expect(applyOp(running, { type: "pause" }, T0 + 5_000)).toEqual({
+    ok: false,
+    status: 409,
+    message: "pause requires a running timer",
+  });
+});
+
+it("rejects extend once the timer has reached endsAt", () => {
+  const running = run(newSession(), { type: "set", durationMs: 1_000 }, T0);
+  expect(applyOp(running, { type: "extend", deltaMs: 5_000 }, T0 + 1_000)).toEqual({
+    ok: false,
+    status: 409,
+    message: "extend requires a running timer",
+  });
+  expect(applyOp(running, { type: "extend", deltaMs: 5_000 }, T0 + 5_000)).toEqual({
+    ok: false,
+    status: 409,
+    message: "extend requires a running timer",
+  });
+});
+
+it("allows setAlarmSound after endsAt and transitions status to expired", () => {
+  const running = run(newSession(), { type: "set", durationMs: 1_000 }, T0);
+  const changed = run(running, { type: "setAlarmSound", alarmSound: "bell" }, T0 + 2_000);
+  expect(changed.status).toBe("expired");
+  expect(changed.endsAt).toBeNull();
+  expect(changed.remainingMs).toBeNull();
+  expect(changed.alarmSound).toBe("bell");
 });
 
 it("resume rebuilds endsAt from the frozen remaining time", () => {
@@ -132,12 +163,19 @@ it("rejects resume unless paused", () => {
     status: 409,
     message: "resume requires a paused timer",
   });
+  const zeroRemainingPaused = { ...newSession(), status: "paused" as const, remainingMs: 0 };
+  expect(applyOp(zeroRemainingPaused, { type: "resume" }, T0)).toEqual({
+    ok: false,
+    status: 409,
+    message: "resume requires a paused timer",
+  });
 });
 
-it("extend pushes endsAt forward while running", () => {
+it("extend pushes endsAt forward while running and preserves durationMs", () => {
   const running = run(newSession(), { type: "set", durationMs: 60_000 }, T0);
   const extended = run(running, { type: "extend", deltaMs: 30_000 }, T0 + 10_000);
   expect(extended.endsAt).toBe(T0 + 90_000);
+  expect(extended.durationMs).toBe(60_000);
 });
 
 it("extend never pushes the end beyond MAX_DURATION from now", () => {
@@ -191,7 +229,7 @@ it("does not expire a paused or idle session", () => {
   const paused = run(
     run(newSession(), { type: "set", durationMs: 1_000 }, T0),
     { type: "pause" },
-    T0 + 2_000,
+    T0 + 500,
   );
   expect(expireIfDue(paused, T0 + 10_000).status).toBe("paused");
   expect(expireIfDue(newSession(), T0 + 10_000).status).toBe("idle");

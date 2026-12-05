@@ -248,3 +248,40 @@ it("stores only the hash of the admin token", async () => {
   expect(stored!.adminTokenHash).toBe(await hashToken(adminToken));
   expect(stored!.adminTokenHash).not.toBe(adminToken);
 });
+
+it("treats an overdue running session as expired before the alarm fires", async () => {
+  const { id, adminToken } = await createSession();
+  const stub = env.SESSION.get(env.SESSION.idFromName(id));
+  await stub.applyAdminOp(adminToken, { type: "set", durationMs: 60_000 });
+
+  await runInDurableObject(stub, async (_instance, state) => {
+    const session = await state.storage.get<Session>("session");
+    await state.storage.put("session", { ...session!, endsAt: Date.now() - 1 });
+  });
+
+  expect(await stub.snapshot()).toMatchObject({ found: true, state: { status: "expired", endsAt: null } });
+  expect((await postOp(id, { type: "pause" }, adminToken)).status).toBe(409);
+  expect((await postOp(id, { type: "extend", deltaMs: 5_000 }, adminToken)).status).toBe(409);
+});
+
+it("deletes a ttl-expired session on access instead of reviving it before alarm fires", async () => {
+  const { id, adminToken } = await createSession();
+  const stub = env.SESSION.get(env.SESSION.idFromName(id));
+
+  await runInDurableObject(stub, async (_instance, state) => {
+    const session = await state.storage.get<Session>("session");
+    await state.storage.put("session", {
+      ...session!,
+      lastAdminOpAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+    });
+  });
+
+  expect((await postOp(id, { type: "set", durationMs: 5_000 }, adminToken)).status).toBe(404);
+  expect(await stub.snapshot()).toEqual({ found: false });
+
+  const wsRes = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/ws`, {
+    headers: { Upgrade: "websocket" },
+  });
+  expect(wsRes.status).toBe(404);
+});
+
