@@ -13,3 +13,5 @@ playwright/.cache/
 .mutator/
 coverage/
 reports/
+spec/.generated/
+

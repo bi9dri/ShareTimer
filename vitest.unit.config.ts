@@ -10,6 +10,7 @@ export default defineConfig({
         "src/worker/domain/**/*.ts",
         "src/frontend/alarm.ts",
         "src/frontend/clock.ts",
+        "src/frontend/connection-machine.ts",
         "src/frontend/format.ts",
         "src/frontend/limits.ts",
       ],

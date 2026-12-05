@@ -34,61 +34,62 @@ function conflict(message: string): OpOutcome {
 }
 
 export function applyOp(session: Session, op: OpRequest, now: number): OpOutcome {
+  const current = expireIfDue(session, now);
   switch (op.type) {
     case "set":
       return {
         ok: true,
         session: {
-          ...session,
+          ...current,
           status: "running",
           durationMs: op.durationMs,
           endsAt: now + op.durationMs,
           remainingMs: null,
-          alarmSound: op.alarmSound ?? session.alarmSound,
+          alarmSound: op.alarmSound ?? current.alarmSound,
           lastAdminOpAt: now,
         },
       };
     case "pause": {
-      if (session.status !== "running" || session.endsAt === null) {
+      if (current.status !== "running" || current.endsAt === null) {
         return conflict("pause requires a running timer");
       }
       return {
         ok: true,
         session: {
-          ...session,
+          ...current,
           status: "paused",
           endsAt: null,
-          remainingMs: Math.max(0, session.endsAt - now),
+          remainingMs: current.endsAt - now,
           lastAdminOpAt: now,
         },
       };
     }
     case "resume": {
-      if (session.status !== "paused" || session.remainingMs === null) {
+      if (current.status !== "paused" || current.remainingMs === null || current.remainingMs <= 0) {
         return conflict("resume requires a paused timer");
       }
       return {
         ok: true,
         session: {
-          ...session,
+          ...current,
           status: "running",
-          endsAt: now + session.remainingMs,
+          endsAt: now + current.remainingMs,
           remainingMs: null,
           lastAdminOpAt: now,
         },
       };
     }
     case "extend": {
-      if (session.status !== "running" || session.endsAt === null) {
+      if (current.status !== "running" || current.endsAt === null) {
         return conflict("extend requires a running timer");
       }
-      const endsAt = Math.min(session.endsAt + op.deltaMs, now + MAX_DURATION_MS);
-      return { ok: true, session: { ...session, endsAt, lastAdminOpAt: now } };
+      const endsAt = Math.min(current.endsAt + op.deltaMs, now + MAX_DURATION_MS);
+      return { ok: true, session: { ...current, endsAt, lastAdminOpAt: now } };
     }
     case "setAlarmSound":
       return {
         ok: true,
-        session: { ...session, alarmSound: op.alarmSound, lastAdminOpAt: now },
+        session: { ...current, alarmSound: op.alarmSound, lastAdminOpAt: now },
       };
   }
 }

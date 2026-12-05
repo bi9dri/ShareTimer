@@ -8,6 +8,7 @@ ShareTimer はリアルタイム共有タイマーアプリケーションです
 - 単体テスト: `pnpm test`
 - カバレッジ計測: `pnpm run test:coverage`
 - 変異テスト: `pnpm run test:mutation`
+- 形式仕様・MBT 検証: `pnpm run spec:check`
 - E2E テスト: `pnpm e2e`
 - VRT (Visual Regression Testing): `pnpm vrt`
 - 開発サーバー: `pnpm dev`
@@ -15,6 +16,7 @@ ShareTimer はリアルタイム共有タイマーアプリケーションです
 ## 設計原則（不変の方針）
 - アラームの出力遅延補正（`AudioContext.outputLatency` による前倒し、手動キャリブレーション、音響ループバック実測）は行わない。`outputLatency` は推定値で環境によっては大きく外れるため、期限ちょうどの時刻にスケジュールする。
 - ユーザー管理（アカウント登録）は行わず、管理者の認可は `localStorage` のトークンのみで扱う。
+- `extend` 操作では `endsAt` のみを延長し、`durationMs` は最後に `set` した初期値を維持する（UI の分・秒入力欄の上書きを防ぐため）。
 
 ## 開発ルール
 - 依存関係のインストール・変更は必ず `pnpm` を使用すること。

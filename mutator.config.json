@@ -7,6 +7,7 @@
     "src/worker/domain/id.ts",
     "src/worker/domain/token.ts",
     "src/worker/domain/random.ts",
+    "src/frontend/connection-machine.ts",
     "src/frontend/format.ts",
     "src/frontend/limits.ts"
   ],
