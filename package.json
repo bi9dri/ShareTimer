@@ -25,7 +25,7 @@
     "@cloudflare/vitest-plugin": "1.10.1",
     "@informalsystems/quint": "0.35.0",
     "@mizchi/mutator": "0.5.5",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.0",
     "typescript": "7.0.2",
