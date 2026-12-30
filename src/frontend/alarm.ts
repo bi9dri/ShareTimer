@@ -23,6 +23,11 @@ export function evaluateAlarm(
   remaining: number,
   leadMs: number = SCHEDULE_LEAD_MS,
 ): AlarmDecision {
+  if (state.status === "expired") {
+    const fire = gate.generation !== null && !gate.scheduled;
+    return { gate: { generation: null, scheduled: false }, fire };
+  }
+
   const generation = state.status === "running" && state.endsAt !== null ? state.endsAt : null;
   const scheduled = generation !== null && generation === gate.generation ? gate.scheduled : false;
 
@@ -70,6 +75,7 @@ export class WebAudioAlarm implements AlarmPlayer {
   private active: AudioBufferSourceNode[] = [];
   private readonly buffers = new Map<AlarmSound, AudioBuffer>();
   private readonly loads = new Map<AlarmSound, Promise<AudioBuffer | null>>();
+  private playToken = 0;
   private volume: number;
 
   constructor(volume: number) {
@@ -152,12 +158,19 @@ export class WebAudioAlarm implements AlarmPlayer {
     const context = this.ensureContext();
     if (context === null || this.master === null) return;
 
+    this.playToken += 1;
+    const token = this.playToken;
+
     if (this.buffers.has(sound)) {
       this.start(sound, offsetSeconds);
       return;
     }
+
+    const requestedAtMs = Date.now();
     void this.load(sound).then((buffer) => {
-      if (buffer !== null) this.start(sound, 0);
+      if (buffer === null || this.playToken !== token) return;
+      const elapsedSeconds = (Date.now() - requestedAtMs) / 1000;
+      this.start(sound, Math.max(0, offsetSeconds - elapsedSeconds));
     });
   }
 
@@ -168,7 +181,7 @@ export class WebAudioAlarm implements AlarmPlayer {
     if (context === null || master === null || buffer === undefined) return;
     if (context.state === "suspended") void context.resume();
 
-    this.stop();
+    this.stopActive();
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(master);
@@ -176,12 +189,17 @@ export class WebAudioAlarm implements AlarmPlayer {
     this.active.push(source);
   }
 
-  stop(): void {
+  private stopActive(): void {
     for (const source of this.active) {
       try {
         source.stop();
       } catch {}
     }
     this.active = [];
+  }
+
+  stop(): void {
+    this.playToken += 1;
+    this.stopActive();
   }
 }

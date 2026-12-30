@@ -205,6 +205,7 @@ async function renderSession(container: HTMLElement, sessionId: string): Promise
 
   function tick(): void {
     if (state.status === "idle") {
+      gate = initAlarmGate();
       view().setRemaining(null);
       return;
     }
@@ -213,10 +214,17 @@ async function renderSession(container: HTMLElement, sessionId: string): Promise
     view().setRemaining(remaining);
 
     if (state.status === "expired") {
-      if (gate.scheduled) showAlarm();
+      const wasRunning = gate.generation !== null;
+      const decision = evaluateAlarm(gate, state, remaining);
+      gate = decision.gate;
+      if (decision.fire) armAlarm(0);
+      if (wasRunning || decision.fire) showAlarm();
       return;
     }
-    if (state.status !== "running") return;
+    if (state.status !== "running") {
+      gate = evaluateAlarm(gate, state, remaining).gate;
+      return;
+    }
 
     const decision = evaluateAlarm(gate, state, remaining);
     gate = decision.gate;

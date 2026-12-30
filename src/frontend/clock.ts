@@ -18,6 +18,7 @@ export function computeSample(args: {
 export function selectBestSample(samples: readonly TimeSample[]): TimeSample | null {
   let best: TimeSample | null = null;
   for (const sample of samples) {
+    if (sample.rtt < 0) continue;
     if (best === null || sample.rtt < best.rtt) best = sample;
   }
   return best;
