@@ -27,7 +27,7 @@ async function createSession(env: Env): Promise<Response> {
 
 function serverTime(url: URL): Response {
   const raw = url.searchParams.get("t0");
-  const t0 = raw === null ? Number.NaN : Number(raw);
+  const t0 = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
   if (!Number.isFinite(t0)) return json({ error: "t0 must be a number" }, 422);
   return json({ serverTime: Date.now(), t0 });
 }
@@ -42,7 +42,7 @@ async function readOpBody(request: Request): Promise<unknown> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > MAX_BODY_BYTES) return TOO_LARGE;
   const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) return TOO_LARGE;
+  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) return TOO_LARGE;
   try {
     return JSON.parse(text) as unknown;
   } catch {

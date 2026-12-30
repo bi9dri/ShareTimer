@@ -52,6 +52,8 @@ it("returns the current time and echoes t0", async () => {
 it("rejects a time request without a valid t0", async () => {
   expect((await SELF.fetch(`${ORIGIN}/api/time`)).status).toBe(422);
   expect((await SELF.fetch(`${ORIGIN}/api/time?t0=abc`)).status).toBe(422);
+  expect((await SELF.fetch(`${ORIGIN}/api/time?t0=`)).status).toBe(422);
+  expect((await SELF.fetch(`${ORIGIN}/api/time?t0=%20%20`)).status).toBe(422);
 });
 
 it("returns a not-found snapshot for unknown or malformed ids", async () => {
@@ -141,6 +143,29 @@ it("changes the alarm sound", async () => {
 it("refuses oversized request bodies", async () => {
   const { id, adminToken } = await createSession();
   const res = await postOp(id, { type: "set", durationMs: 1_000, pad: "x".repeat(9_000) }, adminToken);
+  expect(res.status).toBe(413);
+});
+
+it("refuses multi-byte utf-8 request bodies exceeding MAX_BODY_BYTES even when UTF-16 length is smaller", async () => {
+  const { id, adminToken } = await createSession();
+  const payload = JSON.stringify({ type: "set", durationMs: 1_000, pad: "あ".repeat(3_000) });
+  expect(payload.length).toBeLessThan(8_192);
+  expect(new TextEncoder().encode(payload).byteLength).toBeGreaterThan(8_192);
+
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(payload));
+      controller.close();
+    },
+  });
+  const res = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/ops`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${adminToken}`,
+    },
+    body: stream,
+  });
   expect(res.status).toBe(413);
 });
 

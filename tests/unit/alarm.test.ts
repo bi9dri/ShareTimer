@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import {
   ALARM_SOURCES,
@@ -6,9 +6,15 @@ import {
   initAlarmGate,
   SCHEDULE_LEAD_MS,
   scheduleOffsetSeconds,
+  WebAudioAlarm,
 } from "../../src/frontend/alarm";
 import { ALARM_SOUNDS } from "../../src/worker/domain/constants";
 import type { PublicState } from "../../src/worker/domain/types";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 function state(patch: Partial<PublicState> = {}): PublicState {
   return {
@@ -84,4 +90,130 @@ it("maps every alarm sound to a bundled file and nothing else", () => {
   for (const sound of ALARM_SOUNDS) {
     expect(ALARM_SOURCES[sound]).toMatch(/^\/alarm\/[a-z]+\.wav$/);
   }
+});
+
+it("fires once when transitioning from running to expired before the lead window", () => {
+  const running = evaluateAlarm(initAlarmGate(), state(), SCHEDULE_LEAD_MS + 5_000);
+  expect(running.fire).toBe(false);
+
+  const expired = evaluateAlarm(running.gate, state({ status: "expired", endsAt: null }), 0);
+  expect(expired.fire).toBe(true);
+
+  const repeated = evaluateAlarm(expired.gate, state({ status: "expired", endsAt: null }), 0);
+  expect(repeated.fire).toBe(false);
+});
+
+it("does not re-fire on expired when already scheduled during running", () => {
+  const scheduled = evaluateAlarm(initAlarmGate(), state(), 500);
+  expect(scheduled.fire).toBe(true);
+
+  const expired = evaluateAlarm(scheduled.gate, state({ status: "expired", endsAt: null }), 0);
+  expect(expired.fire).toBe(false);
+});
+
+interface FakeAudioHarness {
+  started: Array<{ buffer: unknown; when: number }>;
+  advanceContextTime(seconds: number): void;
+  resolveLoad(sound: string): void;
+}
+
+function setupFakeWebAudio(): FakeAudioHarness {
+  const started: Array<{ buffer: unknown; when: number }> = [];
+  const pendingFetches = new Map<string, Array<(response: Response) => void>>();
+  let currentTime = 10;
+
+  class FakeAudioContext {
+    state: AudioContextState = "running";
+    destination = {};
+    get currentTime(): number {
+      return currentTime;
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect() {} };
+    }
+    createBufferSource() {
+      const source = {
+        buffer: null as unknown,
+        connect() {},
+        start(when = 0) {
+          started.push({ buffer: source.buffer, when });
+        },
+        stop() {},
+      };
+      return source;
+    }
+    async decodeAudioData(data: ArrayBuffer) {
+      return { id: new TextDecoder().decode(data) } as unknown as AudioBuffer;
+    }
+    async resume() {
+      this.state = "running";
+    }
+  }
+
+  vi.stubGlobal("window", { AudioContext: FakeAudioContext });
+  vi.stubGlobal("fetch", (url: string) => {
+    return new Promise<Response>((resolve) => {
+      const list = pendingFetches.get(url) ?? [];
+      list.push(resolve);
+      pendingFetches.set(url, list);
+    });
+  });
+
+  return {
+    started,
+    advanceContextTime(seconds: number) {
+      currentTime += seconds;
+    },
+    resolveLoad(sound: string) {
+      const url = ALARM_SOURCES[sound as keyof typeof ALARM_SOURCES];
+      const resolvers = pendingFetches.get(url) ?? [];
+      pendingFetches.delete(url);
+      for (const resolve of resolvers) {
+        resolve(new Response(sound, { status: 200 }));
+      }
+    },
+  };
+}
+
+it("does not start playback if stop() is called while audio is still loading", async () => {
+  const harness = setupFakeWebAudio();
+  const player = new WebAudioAlarm(0.8);
+
+  player.play("alarm", 1.2);
+  player.stop();
+  harness.resolveLoad("alarm");
+  await vi.waitFor(() => Promise.resolve());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(harness.started).toEqual([]);
+});
+
+it("cancels an earlier in-flight play() when a newer play() is issued", async () => {
+  const harness = setupFakeWebAudio();
+  const player = new WebAudioAlarm(0.8);
+
+  player.play("alarm", 1.0);
+  player.play("bell", 0.5);
+  harness.resolveLoad("bell");
+  harness.resolveLoad("alarm");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(harness.started).toHaveLength(1);
+  expect(harness.started[0]?.buffer).toEqual({ id: "bell" });
+});
+
+it("preserves remaining offsetSeconds after async load completes", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const harness = setupFakeWebAudio();
+  const player = new WebAudioAlarm(0.8);
+
+  player.play("alarm", 1.5);
+  vi.advanceTimersByTime(400);
+  harness.advanceContextTime(0.4);
+  harness.resolveLoad("alarm");
+  await vi.runAllTimersAsync();
+
+  expect(harness.started).toHaveLength(1);
+  expect(harness.started[0]?.when).toBeCloseTo(10.4 + 1.1, 5);
 });

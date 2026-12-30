@@ -27,6 +27,16 @@ it("has no sample when nothing was measured", () => {
   expect(selectBestSample([])).toBeNull();
 });
 
+it("ignores negative round trip samples caused by backward clock steps", () => {
+  const best = selectBestSample([
+    { offset: 9_999, rtt: -50 },
+    { offset: 40, rtt: 20 },
+    { offset: 25, rtt: 60 },
+  ]);
+  expect(best).toEqual({ offset: 40, rtt: 20 });
+  expect(selectBestSample([{ offset: 9_999, rtt: -10 }])).toBeNull();
+});
+
 it("computes the remaining time against the corrected clock", () => {
   expect(remainingMs(5_000, 1_000, 200)).toBe(3_800);
   expect(remainingMs(5_000, 5_100, 200)).toBe(-300);
