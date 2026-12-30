@@ -3,14 +3,6 @@ allowBuilds:
   protobufjs: false
   workerd: true
 
-minimumReleaseAgeExclude:
-  - '@mizchi/mutator-core@0.4.5'
-  - '@mizchi/mutator-jest@0.4.5'
-  - '@mizchi/mutator-playwright@0.4.5'
-  - '@mizchi/mutator-typecheck@0.4.5'
-  - '@mizchi/mutator-vitest@0.4.5'
-  - '@mizchi/mutator@0.4.5'
-
 overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@1.6.0
   vitest@*: 5.1.0
